@@ -1,4 +1,6 @@
 # rm2-companion
+<img src="docs/images/home-widgets.jpg" width="100%" alt="Home screen widgets: weather, calendar, to-do list, saved replies and weekly review" />
+
 
 An AI Chat button, home screen widgets and a dashboard sleep screen for the **reMarkable 2**, built on [XOVI](https://github.com/asivery/rm-xovi-extensions).
 
@@ -28,6 +30,32 @@ This release was installed on that tablet with the [commands](#c-with-commands) 
 | Installing [with reManager](#b-with-remanager) | **Never**: written from reManager's own guide |
 | [Automatic start](#automatic-start-optional) | **Yes, once** with the current script: after a restart the additions came back and the start was confirmed five minutes later |
 | The message shown when the page cannot be copied | Not yet |
+
+## Screenshots
+
+Photos of the test tablet. The weather city and the end of the API key are covered. Tap a photo to see it larger.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top"><a href="docs/images/notebook-page.jpg"><img src="docs/images/notebook-page.jpg" alt="A handwritten page" width="100%"></a><br>A handwritten page</td>
+<td width="50%" align="center" valign="top"><a href="docs/images/ai-chat-summarize.jpg"><img src="docs/images/ai-chat-summarize.jpg" alt="AI Chat summarizing that page" width="100%"></a><br>AI Chat summarizing that page</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top"><a href="docs/images/notebook-sketch.jpg"><img src="docs/images/notebook-sketch.jpg" alt="A sketch on a page" width="100%"></a><br>A sketch on a page</td>
+<td width="50%" align="center" valign="top"><a href="docs/images/ai-chat-selected-part.jpg"><img src="docs/images/ai-chat-selected-part.jpg" alt="Asking about the selected sketch only" width="100%"></a><br>Asking about the selected sketch only</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top"><a href="docs/images/todo-list.jpg"><img src="docs/images/todo-list.jpg" alt="To-do list" width="100%"></a><br>To-do list</td>
+<td width="33%" align="center" valign="top"><a href="docs/images/sleep-dashboard.jpg"><img src="docs/images/sleep-dashboard.jpg" alt="Sleep screen dashboard" width="100%"></a><br>Sleep screen dashboard</td>
+<td width="33%" align="center" valign="top"><a href="docs/images/settings.jpg"><img src="docs/images/settings.jpg" alt="Settings &gt; AI Chat" width="100%"></a><br>Settings &gt; AI Chat</td>
+</tr>
+</table>
 
 ## What you get
 
