@@ -18,10 +18,12 @@ stub ssh 'echo "$*" >>"$T/ssh-calls"; [ ! -e "$T/ssh-fail" ] || exit 255; exec b
 stub systemctl 'echo "systemctl $*" >>"$T/calls"
 case "$*" in
 "is-active --quiet ai-helper") [ -e "$T/helper-running" ] ;;
-"is-active --quiet xochitl") [ ! -e "$T/ui-down" ] ;;
+"is-active --quiet xochitl") [ ! -e "$T/ui-down" ] && [ ! -e "$T/ui-stays-down" ] ;;
+"show xochitl"*) echo 0 ;;
 "start xochitl") rm -f "$T/ui-down" ;;
 esac'
 stub pidof 'exit 1'
+stub journalctl 'cat "$T/journal" 2>/dev/null; true'
 stub mount '[ ! -e "$T/active" ] || echo "tmpfs on /etc/systemd/system/xochitl.service.d type tmpfs"'
 stub curl 'echo curl >>"$T/curl-calls"
 while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
@@ -63,7 +65,14 @@ cp "$REPO"/mods/*.qmd "$R/mods/"
 cp "$REPO/tablet/post-start/ai-helper.sh" "$R/scripts/post-start/"
 cp "$REPO/tablet/pre-stock/ai-helper.sh" "$R/scripts/pre-stock/"
 cp "$REPO"/tablet/autostart/* "$R/autostart/"
-echo "new helper" >"$R/bin/aihelper"
+# The stand-in helper notes the keys it is given, and refuses the word "refused"
+cat >"$R/bin/aihelper" <<'EOF'
+#!/bin/sh
+[ "$1" = set-key ] || exit 0
+read -r key
+case $key in *refused*) echo "That doesn't look like an API key." >&2; exit 1 ;; esac
+echo "$2 $key" >>"$T/keys"
+EOF
 (cd "$R" && find . -type f ! -name SHA256SUMS | sort | while IFS= read -r f; do sha256sum "$f"; done >SHA256SUMS)
 tar -C "$T/build" -czf "$T/build/rm2-companion.tar.gz" rm2-companion
 (cd "$T/build" && sha256sum rm2-companion.tar.gz >rm2-companion.tar.gz.sha256)
@@ -72,7 +81,7 @@ python3 "$REPO/tools/make_easy_zip.py" "$REPO/easy-install" "$T/build/rm2-compan
 export RM2_SSH="$T/bin/ssh"
 export RM2_XOVI_SHA256=$(sha256sum "$T/xovi-download.tar.gz" | cut -d' ' -f1)
 export HOME_DIR="$T/home" OS_RELEASE="$T/os-release" MACHINE_FILE="$T/machine"
-export MIN_FREE_KB=1 HELPER_WAIT=2 REBUILD_LIMIT=3 UNIT_DIR="$T/units"
+export MIN_FREE_KB=1 HELPER_WAIT=2 REBUILD_LIMIT=3 FORCE_WATCH=5 UNIT_DIR="$T/units"
 X="$T/home/xovi"
 Q="$X/exthome/qt-resource-rebuilder"
 A="$T/home/ai"
@@ -80,7 +89,7 @@ E="$T/download/rm2-companion-easy"
 
 reset() {
     rm -rf "$T/home" "$T/download" "$T"/calls "$T"/ssh-calls "$T"/curl-calls "$T"/ssh-fail "$T"/bad-download \
-        "$T"/helper-running "$T"/ui-down "$T"/start-fails "$T"/no-helper "$T"/rebuild-fails "$T"/rebuild-hangs "$T"/active "$T"/units
+        "$T"/helper-running "$T"/ui-down "$T"/start-fails "$T"/no-helper "$T"/rebuild-fails "$T"/rebuild-hangs "$T"/active "$T"/units "$T"/keys "$T"/journal "$T"/ui-stays-down
     mkdir -p "$T/home" "$T/download"
     python3 -m zipfile -e "$T/build/easy.zip" "$T/download"
     echo 'IMG_VERSION="3.30.0.109"' >"$T/os-release"
@@ -173,6 +182,48 @@ check "install there says what to download, without connecting" '[ $code != 0 ] 
 mkdir -p "$T/source/release"; cp "$T"/build/rm2-companion.tar.gz* "$T/source/release/"; run install
 check "with a built release, install works there" '[ $code = 0 ] && [ -x "$A/aihelper" ]'
 E="$T/download/rm2-companion-easy"
+
+echo "the AI key"
+reset; RM2_PROVIDER=openai RM2_KEY=sk-test-key-0000000000000 run install
+check "is saved on the tablet for the chosen service" '[ $code = 0 ] && [ "$(cat "$T/keys")" = "openai sk-test-key-0000000000000" ]'
+check "is not on the command line, shown, or left behind" '! grep -q "sk-test" "$T/ssh-calls" "$T/out" && [ ! -e /tmp/rm2c/ai-key ]'
+reset; run install
+check "can be skipped" '[ $code = 0 ] && [ ! -e "$T/keys" ]'
+reset; RM2_PROVIDER=google RM2_KEY=refused-key-0000000000000 run install
+check "a refused key does not stop the installation" '[ $code = 0 ] && said "not saved" && [ -x "$A/aihelper" ] && [ ! -e /tmp/rm2c/ai-key ]'
+typed() { printf '%b' "$1" | bash "$E/files/installer.sh" install >"$T/out" 2>&1; code=$?; }
+reset; typed 'YES\n3\nsk-or-v1-typed00000000000000\n'
+check "is asked for after YES" '[ $code = 0 ] && [ "$(cat "$T/keys")" = "openrouter sk-or-v1-typed00000000000000" ] && ! said typed0000'
+reset; typed 'YES\n1\nsk-wrong-service-000000000000\nAIza-typed-00000000000\n'
+check "a key for another service is asked for again" '[ $code = 0 ] && said "another of the three" && [ "$(cat "$T/keys")" = "google AIza-typed-00000000000" ]'
+reset; typed 'YES\n2\nshort\nbad key!\nnope\n'
+check "gives up politely after three wrong tries" '[ $code = 0 ] && said "No key was added" && [ ! -e "$T/keys" ]'
+reset; typed 'YES\n\n'
+check "pressing Return skips the question" '[ $code = 0 ] && [ ! -e "$T/keys" ]'
+
+echo "untested software"
+untested() { reset; echo 'IMG_VERSION="3.31.0.1"' >"$T/os-release"; }
+untested; run install
+check "warns and changes nothing without the exact words" '[ $code != 0 ] && said "WARNING" && said "Nothing was changed" && [ ! -e "$X" ] && [ $(wc -l <"$T/ssh-calls") = 1 ]'
+untested; RM2_ACCEPT=yes run install
+check "a plain yes is not enough" '[ $code != 0 ] && [ ! -e "$X" ] && [ ! -e "$A" ]'
+untested; RM2_ACCEPT="I ACCEPT THE RISK" run install
+check "installs once the risk is accepted" '[ $code = 0 ] && [ $(wc -l <"$T/ssh-calls") = 2 ] && [ "$(cat "$A/package/forced-version")" = 3.31.0.1 ] && grep -qx "VERSION 3.31.0.1" "$Q/aiChat.qmd" && said "No crash or loading error was seen"'
+rm -f "$T/helper-running"; run start
+check "start then works for that version, and watches" '[ $code = 0 ] && said Watching && [ $(count start) = 2 ]'
+echo 'IMG_VERSION="3.32.0.1"' >"$T/os-release"; run start
+check "but not for yet another version" '[ $code != 0 ] && [ $(count start) = 2 ]'
+echo 'IMG_VERSION="3.30.0.109"' >"$T/os-release"; run install
+check "installing on tested software forgets the exception" '[ $code = 0 ] && [ ! -e "$A/package/forced-version" ] && ! said Watching'
+untested; echo "[qmldiff]: Error while processing a file" >"$T/journal"; echo secret >"$T/keys"
+RM2_ACCEPT="I ACCEPT THE RISK" run install
+check "a loading error takes the additions out" '[ $code != 0 ] && said "did not fit" && [ ! -e "$Q/aiChat.qmd" ] && [ ! -e "$A/aihelper" ] && [ -x "$X/start" ]'
+untested; touch "$T/ui-stays-down"; RM2_ACCEPT="I ACCEPT THE RISK" run install
+check "a crash takes the additions out" '[ $code != 0 ] && said "crashed" && [ ! -e "$Q/aiChat.qmd" ]'
+reset; echo "[qmldiff]: Error while processing a file" >"$T/journal"; run install
+check "tested software is not watched" '[ $code = 0 ] && [ -f "$Q/aiChat.qmd" ]'
+untested; echo "reMarkable Ferrari" >"$T/machine"; RM2_ACCEPT="I ACCEPT THE RISK" run install
+check "another model is refused even then" '[ $code != 0 ] && [ ! -e "$X" ]'
 
 echo
 echo "passed: $pass  failed: $fail"

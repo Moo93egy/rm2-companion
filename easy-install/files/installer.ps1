@@ -54,11 +54,43 @@ if ($Action -eq 'uninstall' -and -not (Test-Path -LiteralPath $Uninstaller)) {
     Stop-Installer "The uninstaller is missing. Download rm2-companion-easy.zip from the project's Releases page and unzip all of it. Nothing was changed."
 }
 
+# What an API key may contain
+$KeyPattern = '^[A-Za-z0-9._-]{20,400}$'
+
+# Ask which AI service to use, and its key. Returns $null if skipped.
+function Read-AiKey {
+    Write-Host ''
+    Write-Host 'AI Chat needs your own key for one of these services:'
+    Write-Host '  1) Google Gemini  has a free tier (in the EEA, Switzerland and the UK, Google requires a billing-enabled key)'
+    Write-Host '  2) OpenAI         paid: every question is charged to your account'
+    Write-Host '  3) OpenRouter     has free models, which may log and train on what you send'
+    $choice = (Read-Host 'Type 1, 2 or 3, or press Enter to add a key later on the tablet').Trim()
+    $service = switch ($choice) { '1' { 'google' } '2' { 'openai' } '3' { 'openrouter' } default { $null } }
+    if (-not $service) { return $null }
+    foreach ($try in 1..3) {
+        $secure = Read-Host 'Paste the API key and press Enter (it stays hidden; Enter alone skips)' -AsSecureString
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer).Trim() }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+        if (-not $key) { return $null }
+        $other = ($key.StartsWith('sk-or-') -and $service -ne 'openrouter') -or
+                 ($key.StartsWith('sk-') -and -not $key.StartsWith('sk-or-') -and $service -ne 'openai') -or
+                 ($key.StartsWith('AIza') -and $service -ne 'google')
+        if ($key -notmatch $KeyPattern) { Write-Host 'That does not look like an API key. Try pasting it again.' }
+        elseif ($other) { Write-Host 'That looks like a key for another of the three services. Paste the right one.' }
+        else { return @($service, $key) }
+    }
+    Write-Host 'No key was added. You can enter it on the tablet under Settings > AI Chat.'
+    return $null
+}
+
 $extra = ''
+$aiKey = $null
 if ($Action -eq 'install') {
     Write-Host @'
 Before you continue:
-  * reMarkable 2 only, with software 3.30.0.109. Anything else is refused.
+  * reMarkable 2 only. Tested with software 3.30.0.109; other versions need
+    your explicit agreement, at your own risk.
   * Back up your notebooks, and turn off automatic updates.
   * Connect the tablet with its USB cable, wake it, and close any open notebook.
   * Find your password on the tablet: Settings > Help > Copyright and licenses.
@@ -69,6 +101,9 @@ It changes how your tablet's interface runs. You use it at your own risk.
 '@
     if (-not $env:RM2_YES) {
         if ((Read-Host 'Type YES to continue') -ne 'YES') { Stop-Installer 'Nothing was changed.' }
+        $aiKey = Read-AiKey
+    } elseif ($env:RM2_KEY) {
+        $aiKey = @($env:RM2_PROVIDER, $env:RM2_KEY)
     }
 } else {
     Write-Host 'Connect the tablet with its USB cable, wake it, and close any open notebook.'
@@ -116,6 +151,11 @@ try {
         }
         Copy-Item -LiteralPath $release, $xovi -Destination $work
         $names += 'rm2-companion.tar.gz', 'xovi-arm32.tar.gz'
+        if ($aiKey) {
+            # The key travels inside the encrypted connection, never on a command line
+            [IO.File]::WriteAllText((Join-Path $work 'ai-key'), "$($aiKey[0])`n$($aiKey[1])`n")
+            $names += 'ai-key'
+        }
     }
 
     $bundle = Join-Path $work 'bundle.tar'
@@ -123,14 +163,33 @@ try {
     if ($LASTEXITCODE -ne 0) { Stop-Installer 'The files could not be packed.' }
 
     # Everything goes over one connection, so the password is asked for once
-    $remote = "rm -rf /tmp/rm2c && mkdir -p /tmp/rm2c && tar -xf - -C /tmp/rm2c && bash /tmp/rm2c/setup.sh $Action $extra"
-    $arguments = @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "root@$Tablet", "`"$remote`"")
-    Write-Host ''
-    Write-Host "Connecting to the tablet. Type its password when asked, then press Enter."
-    Write-Host "Nothing appears while you type the password."
-    Write-Host ''
-    $ssh = Start-Process -FilePath $Ssh -ArgumentList $arguments -RedirectStandardInput $bundle -NoNewWindow -Wait -PassThru
-    if ($ssh.ExitCode -eq 255) {
+    function Invoke-Tablet($Option) {
+        $remote = "rm -rf /tmp/rm2c && mkdir -p /tmp/rm2c && tar -xf - -C /tmp/rm2c && bash /tmp/rm2c/setup.sh $Action $Option"
+        $arguments = @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "root@$Tablet", "`"$remote`"")
+        Write-Host ''
+        Write-Host "Connecting to the tablet. Type its password when asked, then press Enter."
+        Write-Host "Nothing appears while you type the password."
+        Write-Host ''
+        Start-Process -FilePath $Ssh -ArgumentList $arguments -RedirectStandardInput $bundle -NoNewWindow -Wait -PassThru
+    }
+    # Not named $ssh: PowerShell would take that for $Ssh, the program itself
+    $run = Invoke-Tablet $extra
+    if ($Action -eq 'install' -and $run.ExitCode -eq 3) {
+        Write-Host ''
+        Write-Host 'WARNING: this has NOT been tested on your software version.' -ForegroundColor Yellow
+        Write-Host @'
+The screens may be broken or blank, the tablet may restart, and in the worst case
+it may need recovery. You do this entirely at your own risk, and nobody has
+checked it for you. Back up your notebooks first. If something looks wrong,
+restart the tablet to get the standard interface back. Automatic start will not
+run on this version. The installer watches for a crash for a minute and then
+removes the additions again, but it cannot see every fault.
+'@
+        $accept = if ($env:RM2_YES) { $env:RM2_ACCEPT } else { Read-Host 'Type I ACCEPT THE RISK to install anyway, or press Enter to stop' }
+        if ("$accept".Trim() -ne 'I ACCEPT THE RISK') { Stop-Installer 'Nothing was changed.' }
+        $run = Invoke-Tablet 'force'
+    }
+    if ($run.ExitCode -eq 255) {
         Write-Host ''
         Write-Host 'The tablet could not be reached or did not accept the password.'
         Write-Host '  * Is the USB cable connected and the tablet awake?'
@@ -139,7 +198,7 @@ try {
         Write-Host "    a software update), run this, then try again:  ssh-keygen -R $Tablet"
         Stop-Installer 'No connection.'
     }
-    if ($ssh.ExitCode -ne 0) { Stop-Installer 'See the message above.' }
+    if ($run.ExitCode -ne 0) { Stop-Installer 'See the message above.' }
     Write-Host ''
     Write-Host 'Finished.' -ForegroundColor Green
 } finally {

@@ -4,10 +4,14 @@
 //! Listens on the tablet's own loopback address only. Questions, replies, page
 //! images, calendar links and the API key are never logged.
 //!
-//! Besides running as a service it has two commands:
-//!   aihelper add-calendar          ask for a calendar link and save it
-//!   aihelper render-sample FILE    draw the sleep screen with made-up content
+//! Besides running as a service it has these commands:
+//!   aihelper add-calendar            ask for a calendar link and save it
+//!   aihelper set-key SERVICE         read an API key for google, openai or
+//!                                    openrouter from standard input, and use it
+//!   aihelper use SERVICE [MODEL]     choose the AI service and model
+//!   aihelper render-sample FILE      draw the sleep screen with made-up content
 
+mod ai;
 mod calendar;
 mod chat;
 mod review;
@@ -31,11 +35,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 const LISTEN: &str = "127.0.0.1:8765";
-/// Models with a free tier only. The chosen one is tried first, then the others.
-const MODELS: [&str; 4] = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite"];
 const LANGUAGES: [&str; 6] = ["English", "Norwegian", "Arabic", "German", "French", "Spanish"];
 const KEY_FILE: &str = "/home/root/ai/.env";
-const KEY_NAME: &str = "GOOGLE_API_KEY=";
 const CONFIG_FILE: &str = "/home/root/ai/config.json";
 const TODO_FILE: &str = "/home/root/ai/todo.json";
 const SLEEP_FILE: &str = "/home/root/ai/sleep.png";
@@ -135,12 +136,37 @@ async fn main() -> std::io::Result<()> {
             }
             return Ok(());
         }
+        ["set-key", service] => {
+            let mut key = String::new();
+            std::io::stdin().read_line(&mut key)?;
+            let change = json!({ "provider": service, "apiKey": key.trim() });
+            return match save_settings(&app, &change).await {
+                Ok(_) => {
+                    println!("Key saved.");
+                    Ok(())
+                }
+                Err(problem) => Err(std::io::Error::other(problem)),
+            };
+        }
+        ["use", service, model @ ..] if model.len() <= 1 => {
+            let mut change = json!({ "provider": service });
+            if let Some(model) = model.first() {
+                change["model"] = json!(model);
+            }
+            return match save_settings(&app, &change).await {
+                Ok(settings) => {
+                    println!("Using {} with {}.", settings["providerName"].as_str().unwrap_or(""), settings["model"].as_str().unwrap_or(""));
+                    Ok(())
+                }
+                Err(problem) => Err(std::io::Error::other(problem)),
+            };
+        }
         ["render-sample", file] => {
             let png = sleep::render(&sleep::sample()).map_err(std::io::Error::other)?;
             return std::fs::write(file, png);
         }
         _ => {
-            eprintln!("usage: aihelper [add-calendar | render-sample FILE]");
+            eprintln!("usage: aihelper [add-calendar | set-key SERVICE | use SERVICE [MODEL] | render-sample FILE]");
             return Ok(());
         }
     }
@@ -295,8 +321,24 @@ fn config() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn chosen_model(config: &Value) -> &'static str {
-    MODELS.iter().copied().find(|m| config["model"].as_str() == Some(m)).unwrap_or(MODELS[0])
+fn chosen_provider(config: &Value) -> &'static ai::Provider {
+    config["provider"].as_str().and_then(ai::provider).unwrap_or(&ai::PROVIDERS[0])
+}
+
+/// Where each service's chosen model is kept. Google's keeps its earlier name.
+fn model_setting(provider: &ai::Provider) -> String {
+    match provider.api {
+        ai::Api::Google => "model".to_string(),
+        _ => format!("{}Model", provider.id),
+    }
+}
+
+fn chosen_model(config: &Value, provider: &ai::Provider) -> String {
+    config[model_setting(provider)]
+        .as_str()
+        .filter(|model| ai::model_allowed(provider, model))
+        .unwrap_or(provider.models[0])
+        .to_string()
 }
 
 fn chosen_language(config: &Value) -> &'static str {
@@ -312,23 +354,50 @@ fn sleep_screen_on(config: &Value) -> bool {
     config["sleepScreen"].as_bool() != Some(false)
 }
 
-fn api_key() -> Option<String> {
-    std::fs::read_to_string(KEY_FILE)
-        .ok()?
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(KEY_NAME))
+/// The key for a service in the contents of the key file.
+fn key_in(file: &str, provider: &ai::Provider) -> Option<String> {
+    file.lines()
+        .find_map(|line| line.trim().strip_prefix(provider.key_name))
         .map(|key| key.trim().trim_matches(['"', '\'']).to_string())
         .filter(|key| !key.is_empty())
+}
+
+/// The key file with one service's key set, keeping the others.
+fn with_key(file: &str, provider: &ai::Provider, key: &str) -> String {
+    let mut lines: Vec<&str> = file.lines().filter(|line| !line.trim().starts_with(provider.key_name)).collect();
+    let added = format!("{}{key}", provider.key_name);
+    lines.push(&added);
+    lines.join("\n") + "\n"
+}
+
+fn api_key(provider: &ai::Provider) -> Option<String> {
+    key_in(&std::fs::read_to_string(KEY_FILE).ok()?, provider)
+}
+
+fn no_key(provider: &ai::Provider) -> String {
+    format!("No {} API key is saved. Add one in Settings > AI Chat.", provider.name)
 }
 
 /// What the settings screen shows. The key and calendar links are never sent back.
 fn settings() -> Value {
     let config = config();
-    let hint = api_key().map(|key| key.chars().skip(key.chars().count().saturating_sub(4)).collect::<String>());
+    let provider = chosen_provider(&config);
+    let hint = api_key(provider).map(|key| key.chars().skip(key.chars().count().saturating_sub(4)).collect::<String>());
+    let model = chosen_model(&config, provider);
+    // A model named by hand is listed too
+    let mut models: Vec<&str> = provider.models.to_vec();
+    if !models.contains(&model.as_str()) {
+        models.push(&model);
+    }
+    let providers: Vec<Value> = ai::PROVIDERS.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
     let calendars: Vec<String> = calendar_links(&config).iter().map(|url| calendar::host_of(url).to_string()).collect();
     json!({
-        "model": chosen_model(&config),
-        "models": MODELS,
+        "provider": provider.id,
+        "providerName": provider.name,
+        "providers": providers,
+        "providerNote": provider.note,
+        "model": model,
+        "models": models,
         "language": chosen_language(&config),
         "languages": LANGUAGES,
         "keySet": hint.is_some(),
@@ -341,7 +410,7 @@ fn settings() -> Value {
 }
 
 fn valid_key(key: &str) -> bool {
-    (20..=200).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    (20..=400).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Write a file that only root can read, replacing it in one step.
@@ -376,11 +445,19 @@ async fn save_settings(app: &App, input: &Value) -> Result<Value, String> {
     };
 
     let mut config = config();
-    if let Some(model) = input["model"].as_str() {
-        if !MODELS.contains(&model) {
-            return Err("That model isn't in the free list.".into());
+    if let Some(id) = input["provider"].as_str() {
+        if ai::provider(id).is_none() {
+            return Err("The services are google, openai and openrouter.".into());
         }
-        config["model"] = json!(model);
+        config["provider"] = json!(id);
+    }
+    // A model or key in the same change belongs to the service chosen now
+    let provider = chosen_provider(&config);
+    if let Some(model) = input["model"].as_str() {
+        if !ai::model_allowed(provider, model) {
+            return Err("That model isn't in the list.".into());
+        }
+        config[model_setting(provider)] = json!(model);
     }
     if let Some(language) = input["language"].as_str() {
         if !LANGUAGES.contains(&language) {
@@ -424,7 +501,13 @@ async fn save_settings(app: &App, input: &Value) -> Result<Value, String> {
         if !valid_key(key) {
             return Err("That doesn't look like an API key. Nothing was changed.".into());
         }
-        write_private(KEY_FILE, format!("{KEY_NAME}{key}\n").as_bytes())?;
+        let saved = match std::fs::read_to_string(KEY_FILE) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            // Never write over keys that exist but can't be read
+            Err(_) => return Err("Couldn't read the saved keys.".into()),
+        };
+        write_private(KEY_FILE, with_key(&saved, provider, key).as_bytes())?;
     }
     write_private(CONFIG_FILE, config.to_string().as_bytes())?;
     Ok(settings())
@@ -516,10 +599,11 @@ async fn weekly_review(app: &App) -> Review {
 /// The review as the tablet knows it. Nothing is sent to the AI here.
 async fn review_view(app: &App) -> Value {
     let found = weekly_review(app).await;
+    let service = chosen_provider(&config()).name;
     let note = match (found.calendar, config()["calendarForAi"].as_bool() == Some(true)) {
-        (true, true) => "Summarize with AI sends these tasks and appointments to Google.",
-        (true, false) => "Summarize with AI sends these tasks to Google, not your appointments (see Settings > AI Chat).",
-        (false, _) => "Summarize with AI sends these tasks to Google.",
+        (true, true) => format!("Summarize with AI sends these tasks and appointments to {service}."),
+        (true, false) => format!("Summarize with AI sends these tasks to {service}, not your appointments (see Settings > AI Chat)."),
+        (false, _) => format!("Summarize with AI sends these tasks to {service}."),
     };
     json!({
         "title": format!("Week {}", found.week),
@@ -531,17 +615,21 @@ async fn review_view(app: &App) -> Value {
 }
 
 async fn review_summary(app: &App) -> Result<Value, String> {
-    let key = api_key().ok_or("No Google API key is saved. Add one in Settings > AI Chat.")?;
     let config = config();
+    let provider = chosen_provider(&config);
+    let key = api_key(provider).ok_or_else(|| no_key(provider))?;
     let found = weekly_review(app).await;
     let allowed = config["calendarForAi"].as_bool() == Some(true);
     let prompt = review::prompt(&found.sections, allowed, chosen_language(&config))
         .ok_or("There is nothing to review yet. Add some to-do items first.")?;
-    let body = json!({
-        "system_instruction": { "parts": [{ "text": review::SYSTEM }] },
-        "contents": [{ "role": "user", "parts": [{ "text": prompt }] }]
-    });
-    let (reply, model) = ask(&app.client, &key, &body).await?;
+    let question = ai::Question {
+        system: review::SYSTEM.to_string(),
+        earlier: Vec::new(),
+        prompt,
+        image: None,
+        wants_list: false,
+    };
+    let (reply, model) = ask(&app.client, provider, &chosen_model(&config, provider), &key, &question).await?;
     Ok(json!({ "reply": reply, "asked": format!("Weekly review, week {}", found.week), "model": model }))
 }
 
@@ -867,30 +955,20 @@ async fn answer(app: &App, input: &Value) -> Result<Value, String> {
             None => format!("{said} (about a selected part)"),
         };
     }
-    let key = api_key().ok_or("No Google API key is saved. Add one in Settings > AI Chat.")?;
+    let config = config();
+    let provider = chosen_provider(&config);
+    let key = api_key(provider).ok_or_else(|| no_key(provider))?;
     let facts = live_facts(app).await;
 
-    let mut parts = vec![json!({ "text": prompt })];
-    if let Some(page) = &page {
-        parts.push(json!({ "inline_data": { "mime_type": "image/png", "data": page } }));
-    }
-    let (epoch, contents) = {
+    let (epoch, earlier) = {
         let history = app.state.history.lock().unwrap();
         // A task list is read from the page alone, not from the conversation
-        let contents = if wants_list { vec![json!({ "role": "user", "parts": parts })] } else { history.contents(parts) };
-        (history.epoch, contents)
+        let earlier = if wants_list { Vec::new() } else { history.recent() };
+        (history.epoch, earlier)
     };
-    let mut body = json!({
-        "system_instruction": { "parts": [{ "text": format!("{SYSTEM}\n{facts}") }] },
-        "contents": contents
-    });
-    if wants_list {
-        body["generationConfig"] = json!({
-            "responseMimeType": "application/json",
-            "responseSchema": { "type": "ARRAY", "items": { "type": "STRING" } }
-        });
-    }
-    let (reply, model) = match ask(&app.client, &key, &body).await {
+    let page_sent = page.is_some();
+    let question = ai::Question { system: format!("{SYSTEM}\n{facts}"), earlier, prompt, image: page, wants_list };
+    let (reply, model) = match ask(&app.client, provider, &chosen_model(&config, provider), &key, &question).await {
         Ok(answered) => answered,
         Err(problem) => {
             app.state.history.lock().unwrap().failed(epoch, &said, &problem);
@@ -905,55 +983,47 @@ async fn answer(app: &App, input: &Value) -> Result<Value, String> {
         return Ok(json!({ "reply": text, "tasks": tasks, "asked": said, "model": model }));
     }
     app.state.history.lock().unwrap().remember(epoch, &said, &reply);
-    Ok(json!({ "reply": reply, "asked": said, "model": model, "pageSent": page.is_some() }))
+    Ok(json!({ "reply": reply, "asked": said, "model": model, "pageSent": page_sent }))
 }
 
-/// Ask the chosen model, then the other free ones, until one answers.
-async fn ask(client: &reqwest::Client, key: &str, body: &Value) -> Result<(String, &'static str), String> {
-    let first = chosen_model(&config());
-    let order = std::iter::once(first).chain(MODELS.iter().copied().filter(|&m| m != first));
+/// Ask the chosen service. Free models that fail are followed by other free ones.
+async fn ask(
+    client: &reqwest::Client,
+    provider: &'static ai::Provider,
+    chosen: &str,
+    key: &str,
+    question: &ai::Question,
+) -> Result<(String, String), String> {
     let mut last_problem = String::from("No model answered.");
+    let (header, value) = ai::key_header(provider, key);
 
-    // Three attempts keep the wait reasonable
-    for model in order.take(3) {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-        let response = match client.post(url).header("x-goog-api-key", key).json(body).send().await {
+    for model in ai::attempts(provider, chosen) {
+        let request = client.post(ai::url(provider, &model)).header(header, &value).json(&ai::body(provider, &model, question));
+        let response = match request.send().await {
             Ok(response) => response,
             Err(e) => {
                 eprintln!("{model}: network error (timeout: {})", e.is_timeout());
-                last_problem = "Couldn't reach Google. Check Wi-Fi and try again.".to_string();
+                last_problem = format!("Couldn't reach {}. Check Wi-Fi and try again.", provider.name);
                 continue;
             }
         };
         let status = response.status().as_u16();
         eprintln!("{model}: HTTP {status}");
-        match status {
-            200 => {
-                let value: Value = response.json().await.map_err(|_| "Google sent an unreadable reply.")?;
-                match reply_text(&value) {
-                    Some(text) => return Ok((text, model)),
-                    None => last_problem = "The model returned no text.".to_string(),
-                }
+        if status == 200 {
+            let value: Value = response.json().await.map_err(|_| format!("{} sent an unreadable reply.", provider.name))?;
+            match ai::reply_text(provider, &value) {
+                Some(text) => return Ok((text, model)),
+                None => last_problem = "The model returned no text.".to_string(),
             }
-            400 | 401 | 403 => return Err(format!("Google rejected the request (HTTP {status}). Check the API key in Settings > AI Chat.")),
-            429 => last_problem = "The free limit has been reached. Try again later.".to_string(),
-            500 | 502 | 503 | 504 => last_problem = "Google's free models are busy. Try again shortly.".to_string(),
-            _ => last_problem = format!("Google returned HTTP {status}."),
+        } else {
+            let (problem, retry) = ai::problem(provider, status);
+            if !retry {
+                return Err(problem);
+            }
+            last_problem = problem;
         }
     }
     Err(last_problem)
-}
-
-/// The visible text of the first answer, leaving out any "thought" parts.
-fn reply_text(response: &Value) -> Option<String> {
-    let text: String = response["candidates"][0]["content"]["parts"]
-        .as_array()?
-        .iter()
-        .filter(|part| part["thought"].as_bool() != Some(true))
-        .filter_map(|part| part["text"].as_str())
-        .collect();
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
 }
 
 #[cfg(test)]
@@ -993,25 +1063,33 @@ mod tests {
     }
 
     #[test]
-    fn reply_skips_thoughts_and_joins_text() {
-        let response = json!({"candidates": [{"content": {"parts": [
-            {"text": "hidden", "thought": true}, {"text": "168"}, {"text": " exactly "}
-        ]}}]});
-        assert_eq!(reply_text(&response).unwrap(), "168 exactly");
-    }
-
-    #[test]
-    fn reply_is_none_without_text() {
-        assert!(reply_text(&json!({"candidates": []})).is_none());
-    }
-
-    #[test]
     fn only_listed_choices_are_used() {
-        assert_eq!(chosen_model(&json!({"model": "gemini-3.8-flash"})), "gemini-3.8-flash");
-        assert_eq!(chosen_model(&json!({"model": "gemini-4-carbon"})), MODELS[0]);
+        let google = chosen_provider(&json!({}));
+        assert_eq!(google.id, "google");
+        assert_eq!(chosen_provider(&json!({"provider": "openai"})).id, "openai");
+        assert_eq!(chosen_provider(&json!({"provider": "someone"})).id, "google");
+        assert_eq!(chosen_model(&json!({"model": "gemini-3.8-flash"}), google), "gemini-3.8-flash");
+        assert_eq!(chosen_model(&json!({"model": "gemini-4-carbon"}), google), google.models[0]);
+        let router = chosen_provider(&json!({"provider": "openrouter"}));
+        assert_eq!(chosen_model(&json!({"model": "gemini-3.8-flash"}), router), "openrouter/free");
+        assert_eq!(chosen_model(&json!({"openrouterModel": "maker/model"}), router), "maker/model");
         assert_eq!(chosen_language(&json!({"language": "Norwegian"})), "Norwegian");
         assert_eq!(chosen_language(&json!({})), "English");
         assert!(sleep_screen_on(&json!({})) && !sleep_screen_on(&json!({"sleepScreen": false})));
+    }
+
+    #[test]
+    fn each_service_keeps_its_own_key() {
+        let (google, openai) = (&ai::PROVIDERS[0], &ai::PROVIDERS[1]);
+        let one = with_key("", google, "google-key-0000000000");
+        let two = with_key(&one, openai, "openai-key-0000000000");
+        let three = with_key(&two, google, "google-key-1111111111");
+        assert_eq!(key_in(&three, google).unwrap(), "google-key-1111111111");
+        assert_eq!(key_in(&three, openai).unwrap(), "openai-key-0000000000");
+        assert_eq!(three.lines().count(), 2);
+        assert!(key_in(&three, &ai::PROVIDERS[2]).is_none());
+        // The file written by earlier releases still works
+        assert_eq!(key_in("GOOGLE_API_KEY=\"abc\"\n", google).unwrap(), "abc");
     }
 
     #[test]

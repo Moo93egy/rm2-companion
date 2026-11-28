@@ -2,7 +2,8 @@ rm2-companion - easy installation for the reMarkable 2
 =====================================================
 
 Unofficial software with no warranty, tested on one reMarkable 2 with software
-3.30.0.109. Other software versions and other reMarkable models are refused.
+3.30.0.109. Other reMarkable models are refused. Other software versions are
+NOT tested: the installer asks you to accept the risk before it continues.
 You use it at your own risk.
 
 BEFORE YOU START
@@ -22,7 +23,12 @@ INSTALL
            choose "Open Anyway".
  Linux:    open a terminal in this folder and run:  bash files/installer.sh install
 
- Type YES, then the tablet's password (nothing appears while you type it).
+ Type YES. Then choose your AI service (Google, OpenAI or OpenRouter) and paste
+ your API key, or press Enter to add it later on the tablet. Then type the
+ tablet's password (nothing appears while you type it).
+
+ On untested software the installer shows a warning and asks you to type
+ I ACCEPT THE RISK. It then asks for the password a second time.
  If the tablet asks for your passcode, enter it on the tablet.
  The computer needs the internet once, to fetch XOVI from its official release.
 
@@ -30,8 +36,9 @@ INSTALL
  internet. Continue only if you downloaded it from the project's own page.
 
 THEN, ON THE TABLET
- Open Settings > AI Chat, enter your own Google Gemini API key and your city.
- Read about Google's terms and what is sent off the tablet in the README.
+ Open Settings > AI Chat and enter your city, and your API key if you did not
+ give it to the installer. Read about each service's terms and what is sent off
+ the tablet in the README.
  The dashboard on the sleep screen is on by default: anyone who sees the
  sleeping tablet can read your appointments and tasks. You can switch it off.
 

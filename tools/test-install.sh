@@ -63,6 +63,22 @@ reset; echo damaged >>"$R/mods/aiChat.qmd"; run "$R/install.sh"; check "damaged 
 reset; rm "$R/mods/aiSleep.qmd"; run "$R/install.sh"; check "missing file" untouched
 reset; MIN_FREE_KB=999999999999 run "$R/install.sh"; check "not enough space" untouched
 
+echo "untested software, only when forced"
+untested() { reset; echo 'IMG_VERSION="3.31.0.1"' >"$T/os-release"; }
+untested; run "$R/install.sh"
+check "says how to force it" '[ "$code" != 0 ] && grep -q -- "--force-version" "$T/out"'
+untested; run "$R/install.sh" --force-version
+check "installs with a warning" '[ "$code" = 0 ] && grep -q "NOT been tested" "$T/out"'
+check "names that software in each mod, once" '[ "$(cat "$Q"/ai*.qmd "$Q/homeWidgets.qmd" | grep -c "^VERSION ")" = 4 ] && [ "$(cat "$Q"/ai*.qmd "$Q/homeWidgets.qmd" | grep -c -x "VERSION 3.31.0.1")" = 4 ]'
+check "changes nothing else in them" '[ "$(grep -v "^VERSION " "$Q/homeWidgets.qmd")" = "$(grep -v "^VERSION " "$R/mods/homeWidgets.qmd")" ]'
+check "records that it was forced, leaving the version list alone" '[ "$(cat "$A/package/forced-version")" = 3.31.0.1 ] && cmp -s "$R/versions.txt" "$A/package/versions.txt"'
+echo 'IMG_VERSION="3.30.0.109"' >"$T/os-release"; run "$R/install.sh" --force-version
+check "a tested version is installed as usual" '[ "$code" = 0 ] && [ ! -e "$A/package/forced-version" ] && cmp -s "$R/mods/aiChat.qmd" "$Q/aiChat.qmd"'
+reset; : >"$T/os-release"; run "$R/install.sh" --force-version; check "never without a readable version" untouched
+untested; echo "reMarkable Ferrari" >"$T/machine"; run "$R/install.sh" --force-version; check "never on another model" untouched
+untested; echo damaged >>"$R/mods/aiChat.qmd"; run "$R/install.sh" --force-version; check "never with damaged files" untouched
+reset; run "$R/install.sh" --wrong; check "rejects an unknown installer option" '[ "$code" = 2 ] && [ ! -e "$A" ]'
+
 echo "installs"
 reset; run "$R/install.sh"
 check "succeeds" '[ "$code" = 0 ]'

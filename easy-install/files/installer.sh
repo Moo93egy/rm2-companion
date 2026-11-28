@@ -49,12 +49,50 @@ if [ "$ACTION" = uninstall ] && [ ! -f "$uninstaller" ]; then
     stop "the uninstaller is missing. Download rm2-companion-easy.zip from the project's Releases page and unzip all of it. Nothing was changed."
 fi
 
+# Ask which AI service to use, and its key. Sets "service" and "key".
+read_ai_key() {
+    local choice try
+    printf '\nAI Chat needs your own key for one of these services:\n'
+    echo '  1) Google Gemini  has a free tier (in the EEA, Switzerland and the UK, Google requires a billing-enabled key)'
+    echo '  2) OpenAI         paid: every question is charged to your account'
+    echo '  3) OpenRouter     has free models, which may log and train on what you send'
+    read -r -p "Type 1, 2 or 3, or press Return to add a key later on the tablet: " choice || true
+    case $choice in
+    1) service=google ;;
+    2) service=openai ;;
+    3) service=openrouter ;;
+    *) return 0 ;;
+    esac
+    for try in 1 2 3; do
+        read -r -s -p "Paste the API key and press Return (it stays hidden; Return alone skips): " key || true
+        echo
+        key=$(printf '%s' "$key" | tr -d '[:space:]')
+        [ -n "$key" ] || return 0
+        if ! printf '%s' "$key" | grep -Eq '^[A-Za-z0-9._-]{20,}$' || [ ${#key} -gt 400 ]; then
+            echo "That does not look like an API key. Try pasting it again."
+            continue
+        fi
+        case $service:$key in
+        openrouter:sk-or-*) return 0 ;;
+        openai:sk-or-* | google:sk-* | openrouter:sk-* | openai:AIza* | openrouter:AIza*)
+            echo "That looks like a key for another of the three services. Paste the right one."
+            ;;
+        *) return 0 ;;
+        esac
+    done
+    key=""
+    echo "No key was added. You can enter it on the tablet under Settings > AI Chat."
+}
+
 extra=""
 answer=""
+service=${RM2_PROVIDER:-}
+key=${RM2_KEY:-}
 if [ "$ACTION" = install ]; then
     cat <<'EOF'
 Before you continue:
-  * reMarkable 2 only, with software 3.30.0.109. Anything else is refused.
+  * reMarkable 2 only. Tested with software 3.30.0.109; other versions need
+    your explicit agreement, at your own risk.
   * Back up your notebooks, and turn off automatic updates.
   * Connect the tablet with its USB cable, wake it, and close any open notebook.
   * Find your password on the tablet: Settings > Help > Copyright and licenses.
@@ -66,6 +104,8 @@ EOF
     if [ -z "${RM2_YES:-}" ]; then
         read -r -p "Type YES to continue: " answer || true
         [ "$(printf '%s' "$answer" | tr '[:lower:]' '[:upper:]')" = YES ] || stop "nothing was changed."
+        service="" key=""
+        read_ai_key
     fi
 else
     echo "Connect the tablet with its USB cable, wake it, and close any open notebook."
@@ -106,6 +146,11 @@ if [ "$ACTION" = install ]; then
     fi
     cp "$release" "$xovi" "$work/"
     names="$names rm2-companion.tar.gz xovi-arm32.tar.gz"
+    if [ -n "$key" ]; then
+        # The key travels inside the encrypted connection, never on a command line
+        (umask 077 && printf '%s\n%s\n' "$service" "$key" >"$work/ai-key")
+        names="$names ai-key"
+    fi
 fi
 
 # Keep macOS from adding its hidden helper files
@@ -113,11 +158,34 @@ export COPYFILE_DISABLE=1
 (cd "$work" && tar -cf bundle.tar $names)
 
 # Everything goes over one connection, so the password is asked for once
-remote="rm -rf /tmp/rm2c && mkdir -p /tmp/rm2c && tar -xf - -C /tmp/rm2c && bash /tmp/rm2c/setup.sh $ACTION $extra"
-printf '\nConnecting to the tablet. Type its password when asked, then press Return.\n'
-printf 'Nothing appears while you type the password.\n\n'
-status=0
-"$SSH" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$TABLET" "$remote" <"$work/bundle.tar" || status=$?
+# Send everything to the tablet and run its part. Sets "status".
+run_on_tablet() { # option
+    local remote="rm -rf /tmp/rm2c && mkdir -p /tmp/rm2c && tar -xf - -C /tmp/rm2c && bash /tmp/rm2c/setup.sh $ACTION $1"
+    printf '\nConnecting to the tablet. Type its password when asked, then press Return.\n'
+    printf 'Nothing appears while you type the password.\n\n'
+    status=0
+    "$SSH" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$TABLET" "$remote" <"$work/bundle.tar" || status=$?
+}
+run_on_tablet "$extra"
+if [ "$ACTION" = install ] && [ "$status" = 3 ]; then
+    cat <<'EOF'
+
+WARNING: this has NOT been tested on your software version.
+The screens may be broken or blank, the tablet may restart, and in the worst case
+it may need recovery. You do this entirely at your own risk, and nobody has
+checked it for you. Back up your notebooks first. If something looks wrong,
+restart the tablet to get the standard interface back. Automatic start will not
+run on this version. The installer watches for a crash for a minute and then
+removes the additions again, but it cannot see every fault.
+EOF
+    if [ -n "${RM2_YES:-}" ]; then
+        answer=${RM2_ACCEPT:-}
+    else
+        read -r -p "Type I ACCEPT THE RISK to install anyway, or press Return to stop: " answer || true
+    fi
+    [ "$(printf '%s' "$answer" | tr '[:lower:]' '[:upper:]')" = "I ACCEPT THE RISK" ] || stop "nothing was changed."
+    run_on_tablet force
+fi
 if [ "$status" = 255 ]; then
     cat >&2 <<EOF
 
