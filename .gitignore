@@ -1,0 +1,18 @@
+/build/
+/release/
+/check/
+/readable/
+/helper/out/
+/helper/target/
+# XOVI, if the easy installer is run from this folder, and its partial download
+/easy-install/files/xovi-arm32.tar.gz*
+*.bak
+*.img
+*.img.gz
+xochitl
+hashtab*
+!tools/hashtab_lookup.py
+config.json
+todo.json
+.env
+__pycache__/

@@ -1,0 +1,28 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and compile the helper
+        run: bash tools/build-in-container.sh
+      - name: Put the release together
+        run: bash tools/make-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rm2-companion
+          path: |
+            release/rm2-companion.tar.gz
+            release/rm2-companion.tar.gz.sha256
+            release/rm2-companion-easy.zip
+            release/rm2-companion-easy.zip.sha256

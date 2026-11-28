@@ -1,0 +1,7 @@
+[Unit]
+Description=Start XOVI after boot, with safeguards
+RequiresMountsFor=/home/root
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/root/xovi-autostart/autostart.sh run

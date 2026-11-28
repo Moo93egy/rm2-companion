@@ -1,0 +1,46 @@
+rm2-companion - easy installation for the reMarkable 2
+=====================================================
+
+Unofficial software with no warranty, tested on one reMarkable 2 with software
+3.30.0.109. Other software versions and other reMarkable models are refused.
+You use it at your own risk.
+
+BEFORE YOU START
+ 1. Back up your notebooks.
+ 2. Turn off automatic software updates on the tablet.
+ 3. Find the tablet's password: Settings > Help > Copyright and licenses,
+    under "GPLv3 Compliance". Keep it private.
+ 4. Unzip this whole download. On Windows: right-click the zip file and choose
+    "Extract All". Do not run the files from inside the zip.
+ 5. Connect the tablet to the computer with its USB cable, wake it, and close
+    any open notebook.
+
+INSTALL
+ Windows:  double-click  "Windows - Install"
+ Mac:      double-click  "Mac - Install.command"
+           If macOS blocks it, open System Settings > Privacy & Security and
+           choose "Open Anyway".
+ Linux:    open a terminal in this folder and run:  bash files/installer.sh install
+
+ Type YES, then the tablet's password (nothing appears while you type it).
+ If the tablet asks for your passcode, enter it on the tablet.
+ The computer needs the internet once, to fetch XOVI from its official release.
+
+ If Windows shows a security warning, it is because the file came from the
+ internet. Continue only if you downloaded it from the project's own page.
+
+THEN, ON THE TABLET
+ Open Settings > AI Chat, enter your own Google Gemini API key and your city.
+ Read about Google's terms and what is sent off the tablet in the README.
+ The dashboard on the sleep screen is on by default: anyone who sees the
+ sleeping tablet can read your appointments and tasks. You can switch it off.
+
+AFTER THE TABLET WAS RESTARTED OR SWITCHED OFF
+ The tablet is standard again. Connect it and use "Start after restart".
+ (Linux:  bash files/installer.sh start)
+
+UNINSTALL (also undoes a failed installation)
+ Use "Uninstall". (Linux:  bash files/installer.sh uninstall)
+
+Full instructions, privacy notes and troubleshooting are in the README on the
+project's GitHub page.

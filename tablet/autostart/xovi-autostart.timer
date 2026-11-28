@@ -1,0 +1,9 @@
+[Unit]
+Description=Start XOVI 60 seconds after boot
+
+[Timer]
+OnBootSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
